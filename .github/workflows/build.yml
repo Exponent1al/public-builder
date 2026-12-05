@@ -1,7 +1,7 @@
 # Builds a PRIVATE repo's commit on GitHub's free public-repo runners without leaking it.
 #
 # Nothing a build prints reaches this public log: scripts/run.sh sends every byte to a file,
-# encrypts it to the owner's public key (keys/log-recipient.pem) and puts it in a private R2
+# encrypts it to the owner's public key (keys/log-recipient.pem) and puts it in a private S3
 # bucket. This log gets one line: PASS or FAIL and the exit code. scrub-logs.yml then deletes
 # the run's logs as well.
 #
@@ -56,8 +56,4 @@ jobs:
           PB_AWS_ROLE_ARN: ${{ secrets.PB_AWS_ROLE_ARN }}
           PB_S3_BUCKET: ${{ secrets.PB_S3_BUCKET }}
           PB_S3_REGION: ${{ secrets.PB_S3_REGION }}
-          PB_R2_ENDPOINT: ${{ secrets.PB_R2_ENDPOINT }}
-          PB_R2_BUCKET: ${{ secrets.PB_R2_BUCKET }}
-          PB_R2_ACCESS_KEY_ID: ${{ secrets.PB_R2_ACCESS_KEY_ID }}
-          PB_R2_SECRET_ACCESS_KEY: ${{ secrets.PB_R2_SECRET_ACCESS_KEY }}
         run: bash scripts/run.sh
