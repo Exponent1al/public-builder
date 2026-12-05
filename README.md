@@ -35,7 +35,7 @@ Opt-in options (a run that asks for none behaves exactly as above):
   `PB_ANDROID_KEYSTORE` and `PB_ANDROID_GRADLE_ARGS` (the `-Pandroid.injected.signing.*` Gradle arguments); `pb_android_sign <file>`
   signs and verifies an `.apk` (apksigner) or `.aab`/`.jar` (jarsigner).
 * `debug_minutes` above 0 (at most 120): after the recipe, pass or fail, an SSH session into the runner (upterm, pinned by
-  SHA-256; macOS and Linux, not Windows, where the answer is a plain "no session") that only the keys in
+  SHA-256; macOS, Linux and Windows) that only the keys in
   `keys/debug-authorized_keys` can join (the owner's key, and a debug-only key whose private half is in Connections Studio as the ssh instance `public-builder-debug`, so an AI on either PC can join through Connections' ssh tool). The connection command is sealed to `<PROJECT>/<run>-<attempt>/debug.pbenc` and
   uploaded at once (MicroCI's `ci_debug` opens it). The session ends when the minutes pass, when you type `exit`, or
   when you run `touch /tmp/pb-debug-end` in it; the run then seals and ships as usual, and the recipe decides PASS/FAIL.

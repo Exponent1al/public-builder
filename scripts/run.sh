@@ -330,7 +330,7 @@ PREFIX="$PROJECT/$RUN_KEY"
 # SHA-256 below (each checked by downloading it once and hashing it, and against the digests GitHub shows for the assets).
 # The connection command is sealed to <PROJECT>/<RUN_KEY>/debug.pbenc and uploaded at once. The session ends when
 # debug_minutes pass, when the shell is exited (type exit), when /tmp/pb-debug-end exists (touch it from the session),
-# or at the job's timeout. Windows runners get no session (a plain answer in debug.pbenc and the private log).
+# or at the job's timeout. Windows runners host it under Git Bash (upterm_windows_*, SHA-256 pinned; proven from the owner's PC on windows-2025).
 UPTERM_VER=0.41.1
 DEBUG_END_FILE=/tmp/pb-debug-end
 
