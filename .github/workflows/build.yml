@@ -81,4 +81,8 @@ jobs:
           PB_AWS_ROLE_ARN: ${{ secrets.PB_AWS_ROLE_ARN }}
           PB_S3_BUCKET: ${{ secrets.PB_S3_BUCKET }}
           PB_S3_REGION: ${{ secrets.PB_S3_REGION }}
+          # Read only by run.sh's speedtest mode (S3 vs a Backblaze B2 test bucket); never handed to a recipe.
+          PB_B2_KEY_ID: ${{ secrets.PB_B2_KEY_ID }}
+          PB_B2_APP_KEY: ${{ secrets.PB_B2_APP_KEY }}
+          PB_B2_BUCKET: ${{ secrets.PB_B2_BUCKET }}
         run: bash scripts/run.sh
