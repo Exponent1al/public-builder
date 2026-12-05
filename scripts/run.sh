@@ -28,7 +28,9 @@ START=$(date +%s)
 PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
 inaws_oidc() {  # GitHub OIDC -> role credentials (S3 path; no stored secret)
   local jwt creds
+  SHIP_ERR=oidc
   jwt=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | "$PY" -c 'import json,sys;print(json.load(sys.stdin)["value"])') || return 1
+  SHIP_ERR=assume
   creds=$(AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= aws sts assume-role-with-web-identity --region "$PB_S3_REGION"     --role-arn "$PB_AWS_ROLE_ARN" --role-session-name "pb-$RUN_KEY" --web-identity-token "$jwt"     --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text) || return 1
   read -r S3_AK S3_SK S3_ST <<<"$creds"
 }
@@ -36,13 +38,14 @@ inaws_oidc() {  # GitHub OIDC -> role credentials (S3 path; no stored secret)
 put() {  # put <file> <key>
   if [ -n "${PB_AWS_ROLE_ARN:-}" ]; then
     [ -n "${S3_AK:-}" ] || aws_oidc || return 1
+    SHIP_ERR=put
     AWS_ACCESS_KEY_ID="$S3_AK" AWS_SECRET_ACCESS_KEY="$S3_SK" AWS_SESSION_TOKEN="$S3_ST"       aws s3 cp --only-show-errors --region "$PB_S3_REGION" "$1" "s3://$PB_S3_BUCKET/$2"
   else
     AWS_ACCESS_KEY_ID="$PB_R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$PB_R2_SECRET_ACCESS_KEY"     AWS_DEFAULT_REGION=auto AWS_REQUEST_CHECKSUM_CALCULATION=when_required     AWS_RESPONSE_CHECKSUM_VALIDATION=when_required       aws s3 cp --only-show-errors "$1" "s3://$PB_R2_BUCKET/$2" --endpoint-url "$PB_R2_ENDPOINT"
   fi
 }
 
-SHIPPED=ok
+SHIPPED=ok; SHIP_ERR=""
 PREFIX="$PROJECT/$RUN_KEY"
 [[ "$PROJECT" =~ ^[A-Z0-9_]{1,32}$ ]] || PREFIX="_invalid/$RUN_KEY"
 seal "$LOG" "$WORK/log.pbenc" && put "$WORK/log.pbenc" "$PREFIX/log.pbenc" || SHIPPED=no
@@ -54,5 +57,5 @@ rm -rf "$WORK"
 
 if [ "$CODE" = 0 ] && [ "$SHIPPED" = ok ]; then RESULT=PASS; else RESULT=FAIL; fi
 [ "$SHIPPED" = ok ] || [ "$CODE" != 0 ] || CODE=70
-say "$RESULT exit=$CODE log=$([ "$SHIPPED" = ok ] && echo stored || echo NOT-stored)"
+say "$RESULT exit=$CODE log=$([ "$SHIPPED" = ok ] && echo stored || echo "NOT-stored ship=$SHIP_ERR openssl=$(openssl version 2>/dev/null | cut -d' ' -f1)")"
 exit "$CODE"
