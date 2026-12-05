@@ -155,17 +155,17 @@ SCRUB=(-u PB_SOURCES -u PB_SECRETS_BUNDLE -u PB_AWS_ROLE_ARN -u PB_S3_BUCKET -u 
 
 # Undo what a secrets run put on the runner: the unpacked folder, the keychain and the profiles pb_apple_signing made.
 cleanup_secrets() {
-  local kind path
+  local kind path nk=0 np=0
   if [ -f "$PB_WORK/.pb-cleanup" ]; then
     while read -r kind path; do
       case "$kind" in
-        keychain) command -v security >/dev/null 2>&1 && security delete-keychain "$path" >/dev/null 2>&1; rm -f "$path" ;;
-        profile)  rm -f "$path" ;;
+        keychain) command -v security >/dev/null 2>&1 && security delete-keychain "$path" >/dev/null 2>&1; rm -f "$path"; nk=$((nk+1)) ;;
+        profile)  rm -f "$path"; np=$((np+1)) ;;
       esac
     done <"$PB_WORK/.pb-cleanup"
     rm -f "$PB_WORK/.pb-cleanup"
   fi
-  rm -rf "$SECDIR"
+  [ ! -d "${SECDIR:-/nonexistent}" ] || { rm -rf "$SECDIR"; [ -e "$SECDIR" ] || echo "== cleanup: secrets folder removed, keychains deleted $nk, profiles removed $np"; }
 }
 
 # sts <session> <seconds> [session policy JSON]: OIDC -> AssumeRoleWithWebIdentity (unsigned, so curl, no aws CLI
