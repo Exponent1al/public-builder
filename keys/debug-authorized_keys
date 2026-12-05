@@ -1,0 +1,2 @@
+# Public keys allowed to join a debug session (one OpenSSH public key per line). Public keys only.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBevv3yI4lyFveKq4DrYFzA4TK3UQL9jP7X7JhCd1w2 owner-L0garithmic

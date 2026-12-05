@@ -7,9 +7,11 @@
 #
 # Triggered only by workflow_dispatch from an allowed account (vars.PB_ALLOWED_ACTORS, a JSON
 # list). No pull_request, no pull_request_target: a fork can never run anything here.
-# No Actions artifacts or caches; the only cache is the private S3 compile cache run.sh scopes per project.
+# No Actions artifacts or caches; the only cache is the private S3 cache run.sh scopes per project (sccache, and pb_cache_*).
+# Opt-in per run: secrets (a project's signing bundle) and debug_minutes (an SSH session for the owner's keys). A run that
+# asks for neither behaves as before.
 name: build
-run-name: build ${{ inputs.project }} ${{ inputs.os }}${{ inputs.release && ' release' || '' }}${{ inputs.mode && format(' {0}', inputs.mode) || '' }}
+run-name: build ${{ inputs.project }} ${{ inputs.os }}${{ inputs.release && ' release' || '' }}${{ inputs.mode && format(' {0}', inputs.mode) || '' }}${{ inputs.secrets && ' secrets' || '' }}${{ inputs.debug_minutes > 0 && ' debug' || '' }}
 
 on:
   workflow_dispatch:
@@ -37,6 +39,16 @@ on:
         required: false
         type: string
         default: ""
+      secrets:
+        description: "Secrets run: unpack secret PB_<ALIAS>_SECRETS for the recipe (PB_SECRETS=<folder>, plus the env file's variables) and let it sign"
+        required: false
+        type: boolean
+        default: false
+      debug_minutes:
+        description: "Debug session: after the recipe, keep an SSH session open for this many minutes (0-120; 0 for none) for the keys in keys/debug-authorized_keys"
+        required: false
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -44,7 +56,7 @@ permissions:
 
 # A release build has its own group: a CI dispatch queued behind it must not cancel it while it waits.
 concurrency:
-  group: build-${{ inputs.project }}-${{ inputs.os }}${{ inputs.release && '-release' || '' }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
+  group: build-${{ inputs.project }}-${{ inputs.os }}${{ inputs.release && '-release' || '' }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}${{ inputs.secrets && '-secrets' || '' }}${{ inputs.debug_minutes > 0 && '-debug' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,7 +64,7 @@ jobs:
     name: build
     if: contains(fromJSON(vars.PB_ALLOWED_ACTORS || '[]'), github.actor)
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 150
+    timeout-minutes: 300   # the recipe's own limit is 130 minutes; the rest is room for a debug session (up to 120)
     steps:
       # Our own repo only (the wrapper and the public key). Never the private source.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -64,6 +76,8 @@ jobs:
         # Inputs are read from $GITHUB_EVENT_PATH, not env, so the step header shows nothing.
         env:
           PB_SOURCES: ${{ secrets[format('PB_{0}_SOURCES', inputs.project)] }}
+          # Only a secrets run reads the project's bundle; any other run gets an empty value.
+          PB_SECRETS_BUNDLE: ${{ inputs.secrets && secrets[format('PB_{0}_SECRETS', inputs.project)] || '' }}
           PB_AWS_ROLE_ARN: ${{ secrets.PB_AWS_ROLE_ARN }}
           PB_S3_BUCKET: ${{ secrets.PB_S3_BUCKET }}
           PB_S3_REGION: ${{ secrets.PB_S3_REGION }}

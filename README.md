@@ -10,4 +10,23 @@ instead of its faster CI build. A dispatch with a `mode` (a-z, 0-9, `-`) hands t
 project's own extra job, such as a long test, chosen by the recipe; the run's title ends in the mode. Without one the
 recipe runs its default build, exactly as before.
 
+Opt-in options (a run that asks for none behaves exactly as above):
+* `secrets` on: the project's secret `PB_<ALIAS>_SECRETS` (base64 of a `.tar.gz` of one folder, at most 48 KB; set it
+  with MicroCI's `ci_secrets`) is unpacked into a mode-700 folder and the recipe gets `PB_SECRETS=<folder>`, plus each
+  `KEY=VALUE` line of the folder's optional `env` file as an environment variable (KEY is `[A-Z][A-Z0-9_]{0,63}` and
+  does not start with `PB_`, `GITHUB_`, `RUNNER_`, `ACTIONS_` or `AWS_`; a bad line fails the run naming its number).
+  Typical contents: an Apple distribution `.p12` and its password, App Store profiles, a test account's password. The
+  bundle itself never reaches the recipe, no value is written to the public log, and the folder, the keychain and the
+  profiles are removed after the recipe (and after any debug session). The run's title ends in `secrets`.
+* `PB_LIB`: every recipe gets the folder of `scripts/lib`; `. "$PB_LIB/pb.sh"` opts in to `pb_cache_restore <name> <key>
+  <dir>` / `pb_cache_save <name> <key> <dir>` (a zstd or gzip tarball in the project's private S3 cache prefix; a miss
+  returns 1, an unavailable cache never fails the build) and, on a macOS secrets run, `pb_apple_signing` (a keychain
+  with the one `*.p12` of `PB_SECRETS`, whose password is `PB_P12_PASSWORD` or `<name>.pw` beside it; every
+  `*.mobileprovision` installed; exports `PB_KEYCHAIN` and `PB_KEYCHAIN_PASSWORD`).
+* `debug_minutes` above 0 (at most 120): after the recipe, pass or fail, an SSH session into the runner (upterm, pinned by
+  SHA-256; macOS and Linux, not Windows, where the answer is a plain "no session") that only the keys in
+  `keys/debug-authorized_keys` can join. The connection command is sealed to `<PROJECT>/<run>-<attempt>/debug.pbenc` and
+  uploaded at once (MicroCI's `ci_debug` opens it). The session ends when the minutes pass, when you type `exit`, or
+  when you run `touch /tmp/pb-debug-end` in it; the run then seals and ships as usual, and the recipe decides PASS/FAIL.
+
 The owner side is MicroHydra's `microci` plugin (`ci_run`, `ci_smoke`, `ci_status`, `ci_log`).

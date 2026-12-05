@@ -2,7 +2,8 @@
 # One build of a private commit. Every byte of output goes to a file that is sealed to the owner's key and stored in
 # private S3; the public log gets one line: PASS|FAIL exit=N log=stored|NOT-stored [ship=<stage>] t=<seconds>.
 #
-# Inputs:  $GITHUB_EVENT_PATH (project, ref, os, release, mode); PB_SOURCES; PB_AWS_ROLE_ARN, PB_S3_BUCKET, PB_S3_REGION.
+# Inputs:  $GITHUB_EVENT_PATH (project, ref, os, release, mode, secrets, debug_minutes); PB_SOURCES; PB_SECRETS_BUNDLE (a
+#          secrets run only); PB_AWS_ROLE_ARN, PB_S3_BUCKET, PB_S3_REGION.
 # Sources: PB_SOURCES holds one line per private repo the build needs, the FIRST being the one to build:
 #            <owner>/<repo> <base64 of a read-only deploy key (OpenSSH private key)>
 #          Each repo gets its own ssh alias and git insteadOf, so https://github.com/<o>/<r> URLs (Cargo, npm,
@@ -11,7 +12,14 @@
 #          (shippable outputs) and $PB_WORK (scratch), and PB_RELEASE=1 when the dispatch asked for a release build
 #          (the recipe then builds what ships, at its shipping profile), and PB_MODE=<mode> when the dispatch named
 #          a mode (a project's own extra job, such as a long test; empty for the default build). Its exit code is the
-#          result.
+#          result. Every recipe also gets PB_LIB (the folder of scripts/lib; a recipe opts in with . "$PB_LIB/pb.sh").
+# Secrets: only on a dispatch with secrets on. PB_SECRETS_BUNDLE is base64 of a .tar.gz of one folder (a project's
+#          signing files, a test account's password, an "env" file of KEY=VALUE lines). It is unpacked into
+#          $WORK/secrets (mode 700); the recipe gets PB_SECRETS=<that folder> and each env line as an environment
+#          variable; the folder, and whatever pb_apple_signing made (keychain, profiles), are removed after the recipe
+#          and any debug session. A secret value is never written to the public log or a workflow command.
+# Debug:   a dispatch with debug_minutes > 0 opens an SSH session (upterm) into the runner after the recipe ends,
+#          that only the keys in keys/debug-authorized_keys can join. See debug_session below.
 # Store:   GitHub OIDC -> a role that can only s3:PutObject into the bucket; no stored key.
 # Seal:    pbenc1 = tar of format.txt, key.bin (RSA-OAEP of "<aes hex> <iv hex> <mac hex>"), data.ct (AES-256-CBC),
 #          mac.txt (HMAC-SHA256 hex). Opened by MicroHydra's microci (ci_log).
@@ -27,7 +35,7 @@ set -uo pipefail
 
 # The ONLY path to the public log; also an annotation (no content either), which outlives the scrubbed log.
 say() { printf '%s\n::notice title=result::%s\n' "$*" "$*" >&3; SAID=1; }
-trap 'rc=$?; [ -n "${SAID:-}" ] || say "FAIL exit=$rc log=NOT-stored ship=wrapper-aborted"' EXIT
+trap 'rc=$?; type cleanup_secrets >/dev/null 2>&1 && cleanup_secrets; [ -n "${SAID:-}" ] || say "FAIL exit=$rc log=NOT-stored ship=wrapper-aborted"' EXIT
 
 now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
 T0=$(now); TL=$T0
@@ -41,10 +49,11 @@ py() { "$PY" "$@" | tr -d '\r'; }   # Windows' python ends lines with \r\n, whic
 # mode arrives as a string, empty or absent for the default build. It is printed as "." when empty (so read keeps the
 # fields apart) and as "!" when it is anything but 1-32 of a-z, 0-9 and "-" (a newline would otherwise end read's line
 # early and pass the check below on its first line).
-read -r PROJECT REF OS_IN RELEASE MODE < <(py -c 'import json,re,sys;i=json.load(open(sys.argv[1]))["inputs"];m=str(i.get("mode") or "").strip();print(i["project"],i["ref"],i["os"],"yes" if str(i.get("release","")).lower()=="true" else "no",m if re.fullmatch(r"[a-z0-9-]{1,32}",m) else ("." if not m else "!"))' "$GITHUB_EVENT_PATH")
+# secrets is a boolean like release; debug_minutes is 0-120 (a number, or its string), "!" when anything else.
+read -r PROJECT REF OS_IN RELEASE MODE SECRETS DEBUG_MIN < <(py -c 'import json,re,sys;i=json.load(open(sys.argv[1]))["inputs"];m=str(i.get("mode") or "").strip();d=str(i.get("debug_minutes") or "0").strip();dm=re.fullmatch(r"([0-9]{1,3})(\.0+)?",d);print(i["project"],i["ref"],i["os"],"yes" if str(i.get("release","")).lower()=="true" else "no",m if re.fullmatch(r"[a-z0-9-]{1,32}",m) else ("." if not m else "!"),"yes" if str(i.get("secrets","")).lower()=="true" else "no",dm.group(1) if dm and int(dm.group(1))<=120 else "!")' "$GITHUB_EVENT_PATH")
 [ "$MODE" = . ] && MODE=""
 RUN_KEY="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
-echo "== public-builder: project=$PROJECT ref=$REF os=$OS_IN release=$RELEASE mode=${MODE:--} run=$RUN_KEY"
+echo "== public-builder: project=$PROJECT ref=$REF os=$OS_IN release=$RELEASE mode=${MODE:--} secrets=$SECRETS debug_minutes=$DEBUG_MIN run=$RUN_KEY"
 echo "== runner: $(uname -a)"
 
 CODE=0
@@ -53,6 +62,46 @@ fail() { echo "!! $1"; CODE=${2:-1}; }
 [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || fail "ref must be a full 40-char sha" 2
 [[ "$MODE" =~ ^[a-z0-9-]{0,32}$ ]] || fail "bad mode" 2
 [ -n "${PB_SOURCES:-}" ] || fail "secret PB_${PROJECT}_SOURCES is empty or missing" 2
+[ "$DEBUG_MIN" != "!" ] || { fail "bad debug_minutes (0-120)" 2; DEBUG_MIN=0; }
+# The bundle is taken out of the environment at once; nothing below can pass it on.
+BUNDLE="${PB_SECRETS_BUNDLE:-}"; unset PB_SECRETS_BUNDLE
+SECDIR="$WORK/secrets"; PB_SECRETS_DIR=""; SECRET_ENV=()
+if [ "$SECRETS" = yes ] && [ "$CODE" = 0 ]; then
+  if [ -z "$BUNDLE" ]; then
+    fail "secret PB_${PROJECT}_SECRETS is empty or missing" 2
+  else
+    mkdir -p "$SECDIR"; chmod 700 "$SECDIR"
+    # tar sees base64 of a .tar.gz; entries must stay inside the folder (no absolute path, no ..).
+    printf '%s' "$BUNDLE" | { base64 -d 2>/dev/null || base64 -D 2>/dev/null; } >"$WORK/secrets.tgz"
+    if ! tar tzf "$WORK/secrets.tgz" >"$WORK/secrets.list" 2>/dev/null || [ ! -s "$WORK/secrets.list" ]; then
+      fail "secrets bundle is not base64 of a .tar.gz" 2
+    elif grep -qE '(^|/)\.\.(/|$)|^/' "$WORK/secrets.list"; then
+      fail "secrets bundle has a path outside its folder" 2
+    elif ! tar xzf "$WORK/secrets.tgz" -C "$SECDIR" 2>/dev/null; then
+      fail "secrets bundle did not unpack" 2
+    fi
+    rm -f "$WORK/secrets.tgz" "$WORK/secrets.list"
+    PB_SECRETS_DIR="$SECDIR"
+    # A bundle that holds one folder (and no env file at its top) is that folder.
+    if [ "$CODE" = 0 ] && [ ! -e "$SECDIR/env" ] && [ "$(ls -A "$SECDIR" | wc -l | tr -d ' ')" = 1 ] && [ -d "$SECDIR/$(ls -A "$SECDIR")" ]; then
+      PB_SECRETS_DIR="$SECDIR/$(ls -A "$SECDIR")"
+    fi
+    if [ "$CODE" = 0 ] && [ -f "$PB_SECRETS_DIR/env" ]; then
+      n=0
+      while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n+1)); line="${line%$'\r'}"
+        case "$line" in ''|'#'*) continue ;; esac
+        k="${line%%=*}"
+        if [ "$k" = "$line" ] || ! [[ "$k" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || [[ "$k" =~ ^(PB_|GITHUB_|RUNNER_|ACTIONS_|AWS_) ]]; then
+          fail "secrets env: line $n is not a usable KEY=VALUE" 2; break
+        fi
+        SECRET_ENV+=("$k=${line#*=}")
+      done <"$PB_SECRETS_DIR/env"
+    fi
+    echo "== secrets: ${#SECRET_ENV[@]} env var(s), $(find "$SECDIR" -type f | wc -l | tr -d ' ') file(s)"
+  fi
+fi
+BUNDLE=""
 mark setup
 
 # --- ssh: one alias per private repo, pinned GitHub host key ----------------------------------------------------
@@ -97,6 +146,27 @@ export PB_OUT="$WORK/out" PB_WORK="$WORK/scratch"; mkdir -p "$PB_OUT" "$PB_WORK"
 RECIPE=".public-builder/$FAMILY.sh"
 RELEASE_ENV=(); [ "$RELEASE" = yes ] && RELEASE_ENV=(PB_RELEASE=1)
 [ -n "$MODE" ] && RELEASE_ENV+=(PB_MODE="$MODE")
+# What a recipe (and a debug shell) is told besides the cache credentials: the helper library's folder always; on a
+# secrets run the unpacked folder and the env file's variables. Values are never echoed.
+LIB_ENV=(PB_LIB="$HERE/scripts/lib")
+[ -n "$PB_SECRETS_DIR" ] && LIB_ENV+=(PB_SECRETS="$PB_SECRETS_DIR")
+SCRUB=(-u PB_SOURCES -u PB_SECRETS_BUNDLE -u PB_AWS_ROLE_ARN -u PB_S3_BUCKET -u PB_S3_REGION
+       -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PB_RELEASE -u PB_MODE -u PB_SECRETS -u PB_LIB)
+
+# Undo what a secrets run put on the runner: the unpacked folder, the keychain and the profiles pb_apple_signing made.
+cleanup_secrets() {
+  local kind path
+  if [ -f "$PB_WORK/.pb-cleanup" ]; then
+    while read -r kind path; do
+      case "$kind" in
+        keychain) command -v security >/dev/null 2>&1 && security delete-keychain "$path" >/dev/null 2>&1; rm -f "$path" ;;
+        profile)  rm -f "$path" ;;
+      esac
+    done <"$PB_WORK/.pb-cleanup"
+    rm -f "$PB_WORK/.pb-cleanup"
+  fi
+  rm -rf "$SECDIR"
+}
 
 # sts <session> <seconds> [session policy JSON]: OIDC -> AssumeRoleWithWebIdentity (unsigned, so curl, no aws CLI
 # start). Sets AK SK ST, or STS_ERR to the stage that failed.
@@ -145,9 +215,9 @@ if [ "$CODE" = 0 ]; then
     echo "== recipe $RECIPE${RELEASE_ENV[@]+ (${RELEASE_ENV[*]})}"
     # The recipe never sees the deploy keys' secret, the store's names or the OIDC request token; it gets only the
     # cache-scoped credentials above.
-    ( cd "$SRC" && env -u PB_SOURCES -u PB_AWS_ROLE_ARN -u PB_S3_BUCKET -u PB_S3_REGION \
-        -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PB_RELEASE -u PB_MODE \
-        ${CACHE_ENV[@]+"${CACHE_ENV[@]}"} ${RELEASE_ENV[@]+"${RELEASE_ENV[@]}"} \
+    ( cd "$SRC" && env "${SCRUB[@]}" \
+        ${CACHE_ENV[@]+"${CACHE_ENV[@]}"} ${RELEASE_ENV[@]+"${RELEASE_ENV[@]}"} "${LIB_ENV[@]}" \
+        ${SECRET_ENV[@]+"${SECRET_ENV[@]}"} \
         perl -e 'alarm shift; exec @ARGV' 7800 bash "$RECIPE" ) </dev/null
     CODE=$?
     echo "== recipe exit $CODE"
@@ -179,6 +249,111 @@ ship() {  # one recursive upload of the sealed files
 
 PREFIX="$PROJECT/$RUN_KEY"
 [[ "$PROJECT" =~ ^[A-Z0-9_]{1,32}$ ]] || PREFIX="_invalid/$RUN_KEY"
+
+# --- debug session (debug_minutes > 0) ----------------------------------------------------------------------------
+# After the recipe, whatever its result, an SSH session into the runner that ONLY the keys in keys/debug-authorized_keys
+# can join. Tool: upterm (owenthereal/upterm), a Go binary built for macOS and Linux, x64 and ARM, whose --authorized-keys
+# lets only the listed keys in, with --detach/--accept for a runner nobody sits at. The release tarball is pinned by the
+# SHA-256 below (each checked by downloading it once and hashing it, and against the digests GitHub shows for the assets).
+# The connection command is sealed to <PROJECT>/<RUN_KEY>/debug.pbenc and uploaded at once. The session ends when
+# debug_minutes pass, when the shell is exited (type exit), when /tmp/pb-debug-end exists (touch it from the session),
+# or at the job's timeout. Windows runners get no session (a plain answer in debug.pbenc and the private log).
+UPTERM_VER=0.41.1
+DEBUG_END_FILE=/tmp/pb-debug-end
+
+debug_note() {  # debug_note <text>: seal it as debug.pbenc and upload that file now, so ci_debug can read it while the session is up
+  case "$1" in "no session"*) echo "== debug: $1" ;; esac
+  printf '%s\n' "$1" >"$WORK/debug.txt"
+  if seal "$WORK/debug.txt" "$WORK/ship/debug.pbenc" && sts "pbd-$RUN_KEY" 900 \
+     && AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$ST" \
+        aws s3 cp --only-show-errors --region "$PB_S3_REGION" "$WORK/ship/debug.pbenc" "s3://$PB_S3_BUCKET/$PREFIX/debug.pbenc"; then
+    echo "== debug: note uploaded"
+  else
+    echo "!! debug: the note could not be sealed or uploaded"
+  fi
+  rm -f "$WORK/debug.txt"
+}
+
+debug_session() {  # debug_session <minutes>
+  local mins="$1" keys="$HERE/keys/debug-authorized_keys" asset="" sha="" d line n=0 ok=0 bad="" got json cmd wp end_at until_s nl=$'\n'
+  if [ "$FAMILY" = windows ]; then
+    echo "== debug: not on Windows runners"
+    debug_note "no session: a debug session does not run on Windows runners (the builder's tool, upterm, hosts a shell only on macOS and Linux). The run went on without it."
+    return 0
+  fi
+  case "$FAMILY/$(uname -m)" in
+    macos/arm64)   asset=upterm_darwin_arm64; sha=47076b7012ec914d403e6c8d91de80732ac8d6dba5e8d62439f1bfcce5f15c86 ;;
+    macos/x86_64)  asset=upterm_darwin_amd64; sha=fc4b80d3f57b42b4addf5c4b182ea16334d6e1196e988b9ea0ff69a123709b17 ;;
+    linux/x86_64)  asset=upterm_linux_amd64;  sha=3007d4ce09e9f70a390e1b52e5a0b591fc9fa473196ca76d8f72b5f1cd723b31 ;;
+    linux/aarch64|linux/arm64) asset=upterm_linux_arm64; sha=25353fd52538acb9b2a5c95f2d9d3caa6df14f50413c2a56f33cded83b9bc1e9 ;;
+    *) debug_note "no session: no pinned upterm build for $FAMILY/$(uname -m)"; return 0 ;;
+  esac
+  # Never open a session unless at least one key is listed and every listed line is a valid public key.
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n+1)); line="${line%$'\r'}"
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in ssh-*|ecdsa-*|sk-*) ;; *) bad=$n; break ;; esac
+    printf '%s\n' "$line" >"$WORK/k1.pub"
+    ssh-keygen -l -f "$WORK/k1.pub" >/dev/null 2>&1 || { bad=$n; break; }
+    ok=$((ok+1))
+  done <"$keys"
+  rm -f "$WORK/k1.pub"
+  if [ -n "$bad" ] || [ "$ok" = 0 ]; then
+    debug_note "no session: keys/debug-authorized_keys ${bad:+has an unusable line $bad}${bad:-lists no key}. A session is never opened without a valid key list."
+    return 0
+  fi
+  d="$WORK/upterm"; mkdir -p "$d"
+  if ! curl -fsSL --retry 3 -o "$d/u.tgz" "https://github.com/owenthereal/upterm/releases/download/v$UPTERM_VER/$asset.tar.gz"; then
+    debug_note "no session: the upterm download failed"; return 0
+  fi
+  got=$(openssl dgst -sha256 "$d/u.tgz" | awk '{print $NF}')
+  if [ "$got" != "$sha" ]; then debug_note "no session: the upterm download did not match its pinned SHA-256"; return 0; fi
+  tar xzf "$d/u.tgz" -C "$d" upterm && chmod +x "$d/upterm" || { debug_note "no session: upterm did not unpack"; return 0; }
+
+  # The relay's host key is pinned (the key upterm publishes for uptermd.upterm.dev, in the pinned release's README).
+  echo '@cert-authority uptermd.upterm.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICiecex8Dq718eSe1CCLgLvDmI7AagvCtax7brPFWkh4' >"$d/known_hosts"
+  # The shell starts in the checkout with the recipe's environment (and none of the builder's own secrets).
+  json=$( { cd "$SRC" 2>/dev/null || cd "$WORK"; } && env "${SCRUB[@]}" \
+      ${CACHE_ENV[@]+"${CACHE_ENV[@]}"} ${RELEASE_ENV[@]+"${RELEASE_ENV[@]}"} "${LIB_ENV[@]}" ${SECRET_ENV[@]+"${SECRET_ENV[@]}"} \
+      "$d/upterm" host --detach --accept --known-hosts "$d/known_hosts" --full-access --name pb-debug \
+        --authorized-keys "$keys" -o json -- bash -l </dev/null )
+  cmd=$(printf '%s' "$json" | py -c '
+import json,sys
+def find(o,k):
+    if isinstance(o,dict):
+        if isinstance(o.get(k),str) and o[k]: return o[k]
+        for v in o.values():
+            r=find(v,k)
+            if r: return r
+    if isinstance(o,list):
+        for v in o:
+            r=find(v,k)
+            if r: return r
+d=json.load(sys.stdin); print(find(d,"sshCommand") or find(d,"joinCommand") or "")' 2>/dev/null)
+  if [ -z "$cmd" ]; then debug_note "no session: upterm did not start a session"; return 0; fi
+
+  end_at=$(( $(date +%s) + mins*60 ))
+  until_s=$(perl -e 'print scalar gmtime shift' "$end_at")
+  rm -f "$DEBUG_END_FILE"
+  debug_note "connect: $cmd${nl}Only the keys in keys/debug-authorized_keys can join (ssh uses your own key).${nl}The session ends at $until_s UTC at the latest (debug_minutes=$mins).${nl}To end it sooner: type exit in the session, or run: touch $DEBUG_END_FILE${nl}The shell starts in the checkout with the recipe's environment (PB_OUT, PB_WORK, PB_LIB; PB_SECRETS on a secrets run). The run seals and ships after the session; PASS or FAIL is the recipe's result."
+  echo "== debug: session up until $until_s UTC"
+  "$d/upterm" session wait pb-debug >/dev/null 2>&1 &
+  wp=$!
+  while kill -0 "$wp" 2>/dev/null; do
+    if [ -e "$DEBUG_END_FILE" ]; then echo "== debug: ended by $DEBUG_END_FILE"; break; fi
+    if [ "$(date +%s)" -ge "$end_at" ]; then echo "== debug: time is up"; break; fi
+    sleep 3
+  done
+  "$d/upterm" session stop pb-debug >/dev/null 2>&1
+  kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+  rm -f "$DEBUG_END_FILE"
+  echo "== debug: session closed"
+  return 0
+}
+
+[ "$DEBUG_MIN" -gt 0 ] && [ "$CODE" != 2 ] && debug_session "$DEBUG_MIN"
+mark debug
+cleanup_secrets
 if [ -n "$(ls -A "$PB_OUT" 2>/dev/null)" ]; then
   # COPYFILE_DISABLE: macOS tar would add an AppleDouble ._<name> beside every file that has extended attributes.
   COPYFILE_DISABLE=1 tar czf "$WORK/outputs.tgz" -C "$PB_OUT" . && seal "$WORK/outputs.tgz" "$WORK/ship/outputs.pbenc" || echo "!! outputs not sealed"
