@@ -4,6 +4,7 @@
   pb.py run   [--os macos-15] [--no-wait]   run from inside a private repo checkout
   pb.py log   <ALIAS> <run_id> [--attempt N] [--outputs DIR]   fetch + decrypt a private log
   pb.py keygen                                                    one-time: make the log key pair
+  pb.py r2-setup                                                  one-time: R2 bucket/token -> local config + builder secrets
 
 `run` is the only door to the public build: it runs the repo's local gate (compile + lint),
 refuses if that fails or if HEAD is not on the private remote, then dispatches the build,
@@ -152,15 +153,40 @@ def cmd_run(a) -> int:
     return 0 if info["conclusion"] == "success" else 1
 
 
+def cmd_r2_setup(_a) -> int:
+    """Prompt for the R2 bucket + token (hidden input), write r2.json, set the builder's secrets."""
+    import getpass
+    acct = input("Cloudflare account id: ").strip()
+    bucket = input("R2 bucket name [public-builder-logs]: ").strip() or "public-builder-logs"
+    kid = input("R2 token Access Key ID: ").strip()
+    sec = getpass.getpass("R2 token Secret Access Key (hidden): ").strip()
+    endpoint = f"https://{acct}.r2.cloudflarestorage.com"
+    CONF.mkdir(parents=True, exist_ok=True)
+    (CONF / "r2.json").write_text(json.dumps({"endpoint": endpoint, "bucket": bucket,
+                                              "access_key_id": kid, "secret_access_key": sec}))
+    for name, val in (("PB_R2_ENDPOINT", endpoint), ("PB_R2_BUCKET", bucket),
+                      ("PB_R2_ACCESS_KEY_ID", kid), ("PB_R2_SECRET_ACCESS_KEY", sec)):
+        subprocess.run(["gh", "secret", "set", name, "-R", BUILDER], input=val, text=True, check=True,
+                       capture_output=True)
+    print(f"wrote {CONF / 'r2.json'} and set 4 secrets on {BUILDER}")
+    cfg, env = r2_env()
+    probe = CONF / "probe.txt"; probe.write_text("ok")
+    r = subprocess.run(["aws", "s3", "cp", "--only-show-errors", str(probe), f"s3://{bucket}/_probe.txt",
+                        "--endpoint-url", endpoint], env=env, capture_output=True, text=True)
+    probe.unlink()
+    print("R2 write probe:", "ok" if r.returncode == 0 else f"FAILED {r.stderr.strip()[:300]}")
+    return r.returncode
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     s = p.add_subparsers(dest="cmd", required=True)
     r = s.add_parser("run"); r.add_argument("--os"); r.add_argument("--no-wait", action="store_true")
     l = s.add_parser("log"); l.add_argument("alias"); l.add_argument("run_id")
     l.add_argument("--attempt", default="1"); l.add_argument("--outputs")
-    s.add_parser("keygen")
+    s.add_parser("keygen"); s.add_parser("r2-setup")
     a = p.parse_args()
-    return {"run": cmd_run, "log": cmd_log, "keygen": cmd_keygen}[a.cmd](a)
+    return {"run": cmd_run, "log": cmd_log, "keygen": cmd_keygen, "r2-setup": cmd_r2_setup}[a.cmd](a)
 
 
 if __name__ == "__main__":
