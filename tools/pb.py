@@ -76,12 +76,22 @@ def unseal(blob: bytes) -> bytes:
 
 
 def fetch(key: str) -> bytes | None:
-    cfg, env = r2_env()
+    """S3 store (~/.config/public-builder/store.json) with AWS creds from the env (e.g. a vault
+    lease: Connections shell, instance storage.connection); else the R2 config."""
+    store = CONF / "store.json"
+    if store.exists():
+        cfg = json.loads(store.read_text())
+        cmd = ["aws", "s3", "cp", "--only-show-errors", "--region", cfg["region"], f"s3://{cfg['bucket']}/{key}"]
+        env = os.environ
+    else:
+        cfg, env = r2_env()
+        cmd = ["aws", "s3", "cp", "--only-show-errors", f"s3://{cfg['bucket']}/{key}"]
     with tempfile.TemporaryDirectory() as d:
         dst = pathlib.Path(d, "f")
-        r = subprocess.run(["aws", "s3", "cp", "--only-show-errors", f"s3://{cfg['bucket']}/{key}", str(dst),
-                            "--endpoint-url", cfg["endpoint"]], env=env, capture_output=True, text=True)
+        extra = [] if store.exists() else ["--endpoint-url", cfg["endpoint"]]
+        r = subprocess.run(cmd + [str(dst)] + extra, env=env, capture_output=True, text=True)
         if r.returncode:
+            sys.stderr.write(r.stderr[-500:])
             return None
         return dst.read_bytes()
 

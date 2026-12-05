@@ -30,6 +30,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write   # OIDC -> short-lived AWS role that can only PutObject into the log bucket
 
 concurrency:
   group: build-${{ inputs.project }}-${{ inputs.os }}
@@ -52,6 +53,9 @@ jobs:
         # Inputs are read from $GITHUB_EVENT_PATH, not env, so the step header shows nothing.
         env:
           PB_SOURCES: ${{ secrets[format('PB_{0}_SOURCES', inputs.project)] }}
+          PB_AWS_ROLE_ARN: ${{ secrets.PB_AWS_ROLE_ARN }}
+          PB_S3_BUCKET: ${{ secrets.PB_S3_BUCKET }}
+          PB_S3_REGION: ${{ secrets.PB_S3_REGION }}
           PB_R2_ENDPOINT: ${{ secrets.PB_R2_ENDPOINT }}
           PB_R2_BUCKET: ${{ secrets.PB_R2_BUCKET }}
           PB_R2_ACCESS_KEY_ID: ${{ secrets.PB_R2_ACCESS_KEY_ID }}
