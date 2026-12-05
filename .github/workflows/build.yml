@@ -9,7 +9,7 @@
 # list). No pull_request, no pull_request_target: a fork can never run anything here.
 # No Actions artifacts or caches; the only cache is the private S3 compile cache run.sh scopes per project.
 name: build
-run-name: build ${{ inputs.project }} ${{ inputs.os }}
+run-name: build ${{ inputs.project }} ${{ inputs.os }}${{ inputs.release && ' release' || '' }}
 
 on:
   workflow_dispatch:
@@ -27,13 +27,19 @@ on:
         required: true
         type: choice
         options: [macos-15, macos-26, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+      release:
+        description: "Release build: the recipe gets PB_RELEASE=1 and builds what ships (its shipping profile)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   id-token: write   # OIDC -> short-lived AWS role that can only PutObject into the log bucket
 
+# A release build has its own group: a CI dispatch queued behind it must not cancel it while it waits.
 concurrency:
-  group: build-${{ inputs.project }}-${{ inputs.os }}
+  group: build-${{ inputs.project }}-${{ inputs.os }}${{ inputs.release && '-release' || '' }}
   cancel-in-progress: false
 
 jobs:

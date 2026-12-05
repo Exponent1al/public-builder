@@ -5,5 +5,7 @@ lives here and no build output reaches these logs: each run prints one line (`PA
 full log and any outputs are sealed to the owners' key and stored privately, and `scrub-logs` then deletes the run's
 log. Runs are dispatched by allowed owners only (`vars.PB_ALLOWED_ACTORS`); there are no PR triggers, artifacts or
 caches. The store is reached through GitHub OIDC with a role that can only write; there is no stored storage key.
+A dispatch with `release` on hands the project's recipe `PB_RELEASE=1`: it builds what ships, at its shipping profile,
+instead of its faster CI build.
 
 The owner side is MicroHydra's `microci` plugin (`ci_run`, `ci_smoke`, `ci_status`, `ci_log`).
