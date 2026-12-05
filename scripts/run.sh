@@ -38,9 +38,11 @@ PUBKEY="$HERE/keys/log-recipient.pem"
 PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
 py() { "$PY" "$@" | tr -d '\r'; }   # Windows' python ends lines with \r\n, which would ride into captured values
 # release arrives as true/false (a boolean input; a string from an older dispatcher) or not at all (before it existed).
-# mode arrives as a string, empty or absent for the default build (printed as "-" so read keeps the fields apart).
-read -r PROJECT REF OS_IN RELEASE MODE < <(py -c 'import json,sys;i=json.load(open(sys.argv[1]))["inputs"];print(i["project"],i["ref"],i["os"],"yes" if str(i.get("release","")).lower()=="true" else "no",str(i.get("mode") or "").strip() or "-")' "$GITHUB_EVENT_PATH")
-[ "$MODE" = - ] && MODE=""
+# mode arrives as a string, empty or absent for the default build. It is printed as "." when empty (so read keeps the
+# fields apart) and as "!" when it is anything but 1-32 of a-z, 0-9 and "-" (a newline would otherwise end read's line
+# early and pass the check below on its first line).
+read -r PROJECT REF OS_IN RELEASE MODE < <(py -c 'import json,re,sys;i=json.load(open(sys.argv[1]))["inputs"];m=str(i.get("mode") or "").strip();print(i["project"],i["ref"],i["os"],"yes" if str(i.get("release","")).lower()=="true" else "no",m if re.fullmatch(r"[a-z0-9-]{1,32}",m) else ("." if not m else "!"))' "$GITHUB_EVENT_PATH")
+[ "$MODE" = . ] && MODE=""
 RUN_KEY="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
 echo "== public-builder: project=$PROJECT ref=$REF os=$OS_IN release=$RELEASE mode=${MODE:--} run=$RUN_KEY"
 echo "== runner: $(uname -a)"
@@ -136,6 +138,9 @@ mark cache-creds
 if [ "$CODE" = 0 ]; then
   if [ ! -f "$SRC/$RECIPE" ]; then
     fail "no $RECIPE in the source" 4
+  elif [ -n "$MODE" ] && ! grep -q 'PB_MODE' "$SRC/$RECIPE"; then
+    # A recipe that never reads PB_MODE would run its default build and pass, reading as if the mode had run.
+    fail "$RECIPE has no modes (it never reads PB_MODE)" 4
   else
     echo "== recipe $RECIPE${RELEASE_ENV[@]+ (${RELEASE_ENV[*]})}"
     # The recipe never sees the deploy keys' secret, the store's names or the OIDC request token; it gets only the
