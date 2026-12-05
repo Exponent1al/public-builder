@@ -347,18 +347,19 @@ debug_note() {  # debug_note <text>: seal it as debug.pbenc and upload that file
   rm -f "$WORK/debug.txt"
 }
 
+np() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 debug_session() {  # debug_session <minutes>
-  local mins="$1" keys="$HERE/keys/debug-authorized_keys" asset="" sha="" d line n=0 ok=0 bad="" got json cmd wp end_at until_s nl=$'\n'
-  if [ "$FAMILY" = windows ]; then
-    echo "== debug: not on Windows runners"
-    debug_note "no session: a debug session does not run on Windows runners (the builder's tool, upterm, hosts a shell only on macOS and Linux). The run went on without it."
-    return 0
-  fi
+  local exe="" mins="$1" keys="$HERE/keys/debug-authorized_keys" asset="" sha="" d line n=0 ok=0 bad="" got json cmd wp end_at until_s nl=$'\n'
   case "$FAMILY/$(uname -m)" in
     macos/arm64)   asset=upterm_darwin_arm64; sha=47076b7012ec914d403e6c8d91de80732ac8d6dba5e8d62439f1bfcce5f15c86 ;;
     macos/x86_64)  asset=upterm_darwin_amd64; sha=fc4b80d3f57b42b4addf5c4b182ea16334d6e1196e988b9ea0ff69a123709b17 ;;
     linux/x86_64)  asset=upterm_linux_amd64;  sha=3007d4ce09e9f70a390e1b52e5a0b591fc9fa473196ca76d8f72b5f1cd723b31 ;;
     linux/aarch64|linux/arm64) asset=upterm_linux_arm64; sha=25353fd52538acb9b2a5c95f2d9d3caa6df14f50413c2a56f33cded83b9bc1e9 ;;
+    windows/*)
+      case "$OS_IN" in
+        *arm*) asset=upterm_windows_arm64; sha=a9991e47dc90309e7d76894a9f1ee35f2f727fbafdc603b4ee7042b6dbb55a24 ;;
+        *)     asset=upterm_windows_amd64; sha=7d50afedb81aa91cedadf774ec2a9cad949d1081f3a8383c2bb47be4ab11afc6 ;;
+      esac; exe=.exe ;;
     *) debug_note "no session: no pinned upterm build for $FAMILY/$(uname -m)"; return 0 ;;
   esac
   # Never open a session unless at least one key is listed and every listed line is a valid public key.
@@ -381,15 +382,15 @@ debug_session() {  # debug_session <minutes>
   fi
   got=$(openssl dgst -sha256 "$d/u.tgz" | awk '{print $NF}')
   if [ "$got" != "$sha" ]; then debug_note "no session: the upterm download did not match its pinned SHA-256"; return 0; fi
-  tar xzf "$d/u.tgz" -C "$d" upterm && chmod +x "$d/upterm" || { debug_note "no session: upterm did not unpack"; return 0; }
+  tar xzf "$d/u.tgz" -C "$d" "upterm$exe" && chmod +x "$d/upterm$exe" || { debug_note "no session: upterm did not unpack"; return 0; }
 
   # The relay's host key is pinned (the key upterm publishes for uptermd.upterm.dev, in the pinned release's README).
   echo '@cert-authority uptermd.upterm.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICiecex8Dq718eSe1CCLgLvDmI7AagvCtax7brPFWkh4' >"$d/known_hosts"
   # The shell starts in the checkout with the recipe's environment (and none of the builder's own secrets).
   json=$( { cd "$SRC" 2>/dev/null || cd "$WORK"; } && env "${SCRUB[@]}" \
       ${CACHE_ENV[@]+"${CACHE_ENV[@]}"} ${RELEASE_ENV[@]+"${RELEASE_ENV[@]}"} "${LIB_ENV[@]}" ${SECRET_ENV[@]+"${SECRET_ENV[@]}"} \
-      "$d/upterm" host --detach --accept --known-hosts "$d/known_hosts" --full-access --name pb-debug \
-        --authorized-keys "$keys" -o json -- bash -l </dev/null )
+      "$d/upterm$exe" host --detach --accept --known-hosts "$(np "$d/known_hosts")" --full-access --name pb-debug \
+        --authorized-keys "$(np "$keys")" -o json -- bash -l </dev/null 2>"$WORK/upterm.err" )
   cmd=$(printf '%s' "$json" | py -c '
 import json,sys
 def find(o,k):
@@ -403,21 +404,25 @@ def find(o,k):
             r=find(v,k)
             if r: return r
 d=json.load(sys.stdin); print(find(d,"sshCommand") or find(d,"joinCommand") or "")' 2>/dev/null)
-  if [ -z "$cmd" ]; then debug_note "no session: upterm did not start a session"; return 0; fi
+  if [ -z "$cmd" ]; then
+    # upterm's own complaint goes to the sealed log only (it holds no secret: no key, no env).
+    sed -e 's/^/   upterm: /' "$WORK/upterm.err" 2>/dev/null | head -20
+    debug_note "no session: upterm did not start a session"; return 0
+  fi
 
   end_at=$(( $(date +%s) + mins*60 ))
   until_s=$(perl -e 'print scalar gmtime shift' "$end_at")
   rm -f "$DEBUG_END_FILE"
   debug_note "connect: $cmd${nl}Only the keys in keys/debug-authorized_keys can join (ssh uses your own key).${nl}The session ends at $until_s UTC at the latest (debug_minutes=$mins).${nl}To end it sooner: type exit in the session, or run: touch $DEBUG_END_FILE${nl}The shell starts in the checkout with the recipe's environment (PB_OUT, PB_WORK, PB_LIB; PB_SECRETS on a secrets run). The run seals and ships after the session; PASS or FAIL is the recipe's result."
   echo "== debug: session up until $until_s UTC"
-  "$d/upterm" session wait pb-debug >/dev/null 2>&1 &
+  "$d/upterm$exe" session wait pb-debug >/dev/null 2>&1 &
   wp=$!
   while kill -0 "$wp" 2>/dev/null; do
     if [ -e "$DEBUG_END_FILE" ]; then echo "== debug: ended by $DEBUG_END_FILE"; break; fi
     if [ "$(date +%s)" -ge "$end_at" ]; then echo "== debug: time is up"; break; fi
     sleep 3
   done
-  "$d/upterm" session stop pb-debug >/dev/null 2>&1
+  "$d/upterm$exe" session stop pb-debug >/dev/null 2>&1
   kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
   rm -f "$DEBUG_END_FILE"
   echo "== debug: session closed"
