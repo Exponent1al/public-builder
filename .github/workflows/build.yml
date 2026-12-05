@@ -7,7 +7,7 @@
 #
 # Triggered only by workflow_dispatch from an allowed account (vars.PB_ALLOWED_ACTORS, a JSON
 # list). No pull_request, no pull_request_target: a fork can never run anything here.
-# No artifacts, no caches.
+# No Actions artifacts or caches; the only cache is the private S3 compile cache run.sh scopes per project.
 name: build
 run-name: build ${{ inputs.project }} ${{ inputs.os }}
 
