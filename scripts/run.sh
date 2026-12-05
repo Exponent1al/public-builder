@@ -15,6 +15,7 @@
 # --- Nothing below this line reaches stdout/stderr of the job. ---------------------------
 exec 3>&1 4>&2
 WORK="${RUNNER_TEMP:-/tmp}/pb"
+command -v cygpath >/dev/null 2>&1 && WORK="$(cygpath -u "$WORK")"   # Windows runners give a D:\ path; msys tools want /d/...
 rm -rf "$WORK"; mkdir -p "$WORK"
 LOG="$WORK/build.log"
 exec >"$LOG" 2>&1
