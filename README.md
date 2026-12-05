@@ -20,8 +20,9 @@ Opt-in options (a run that asks for none behaves exactly as above):
   profiles are removed after the recipe (and after any debug session). The run's title ends in `secrets`.
 * `PB_LIB`: every recipe gets the folder of `scripts/lib`; `. "$PB_LIB/pb.sh"` opts in to `pb_cache_restore <name> <key>
   <dir>` / `pb_cache_save <name> <key> <dir>` (a zstd or gzip tarball in the project's private S3 cache prefix; a miss
-  returns 1, an unavailable cache never fails the build) and, on a macOS secrets run, `pb_apple_signing` (a keychain
-  with the one `*.p12` of `PB_SECRETS`, whose password is `PB_P12_PASSWORD` or `<name>.pw` beside it; every
+  returns 1, an unavailable cache never fails the build; release and secrets runs use their own `-trusted` prefix, and a
+  save of a folder that holds or sits in the secrets or work folder is refused) and, on a macOS secrets run, `pb_apple_signing` (a keychain
+  with the one `*.p12` of `PB_SECRETS`, whose password is `P12_PASSWORD` (a line of the bundle's `env` file) or `<name>.pw` beside it; every
   `*.mobileprovision` installed; exports `PB_KEYCHAIN` and `PB_KEYCHAIN_PASSWORD`).
 * `debug_minutes` above 0 (at most 120): after the recipe, pass or fail, an SSH session into the runner (upterm, pinned by
   SHA-256; macOS and Linux, not Windows, where the answer is a plain "no session") that only the keys in

@@ -50,6 +50,15 @@ pb_cache_save() {
   [ -n "$dir" ] || { _pb_say "pb_cache_save: usage: <name> <key> <dir>"; return 0; }
   _pb_cache_ready pb_cache_save "$name" "$key" || return 0
   [ -d "$dir" ] || { _pb_say "pb_cache_save: $dir is not a folder; nothing saved"; return 0; }
+  # The cache is plaintext in S3: never a folder that is, holds or sits inside the secrets or the work folder.
+  local d p r
+  d="$(cd "$dir" && pwd -P)" || return 0
+  for p in "${PB_SECRETS:-}" "${PB_WORK:-}" "$HOME/Library/Keychains" "$HOME/Library/MobileDevice"; do
+    [ -n "$p" ] && [ -e "$p" ] || continue
+    r="$(cd "$p" 2>/dev/null && pwd -P)" || continue
+    case "$d/" in "$r"/*) _pb_say "pb_cache_save: $dir is inside a secrets or work folder; nothing saved"; return 0 ;; esac
+    case "$r/" in "$d"/*) _pb_say "pb_cache_save: $dir holds a secrets or work folder; nothing saved"; return 0 ;; esac
+  done
   local base="s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX:-}$name-$key" ext=gz
   command -v zstd >/dev/null 2>&1 && ext=zst
   if ( set -o pipefail
@@ -75,9 +84,9 @@ pb_apple_signing() {
   while IFS= read -r f; do p12s+=("$f"); done < <(find "$PB_SECRETS" -type f -name '*.p12' | sort)
   [ "${#p12s[@]}" -eq 1 ] || { _pb_say "pb_apple_signing: expected exactly one .p12 in the secrets, found ${#p12s[@]}"; return 1; }
   p12="${p12s[0]}"
-  if [ -n "${PB_P12_PASSWORD:-}" ]; then pw="$PB_P12_PASSWORD"
+  if [ -n "${P12_PASSWORD:-}" ]; then pw="$P12_PASSWORD"
   elif [ -f "${p12%.p12}.pw" ]; then pw="$(tr -d '\r\n' <"${p12%.p12}.pw")"
-  else _pb_say "pb_apple_signing: no password for ${p12##*/} (set PB_P12_PASSWORD in env, or add ${p12##*/}.pw beside it, minus .p12)"; return 1; fi
+  else _pb_say "pb_apple_signing: no password for ${p12##*/} (set P12_PASSWORD in the env file, or add ${p12##*/}.pw beside it, minus .p12)"; return 1; fi
 
   kc="$PB_WORK/pb-signing.keychain-db"
   kcpw="$(openssl rand -hex 24)"

@@ -56,8 +56,8 @@ RUN_KEY="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
 echo "== public-builder: project=$PROJECT ref=$REF os=$OS_IN release=$RELEASE mode=${MODE:--} secrets=$SECRETS debug_minutes=$DEBUG_MIN run=$RUN_KEY"
 echo "== runner: $(uname -a)"
 
-CODE=0
-fail() { echo "!! $1"; CODE=${2:-1}; }
+CODE=0; CFG_FAIL=0
+fail() { echo "!! $1"; CODE=${2:-1}; [ "${2:-1}" != 2 ] || CFG_FAIL=1; }
 [[ "$PROJECT" =~ ^[A-Z0-9_]{1,32}$ ]] || fail "bad project alias" 2
 [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || fail "ref must be a full 40-char sha" 2
 [[ "$MODE" =~ ^[a-z0-9-]{0,32}$ ]] || fail "bad mode" 2
@@ -193,6 +193,8 @@ c=g("Code"); print("ERR",c or "unknown","-") if c or not g("AccessKeyId") else p
 CACHE_ENV=()
 if [ "$CODE" = 0 ] && [ -n "${PB_AWS_ROLE_ARN:-}" ]; then
   CP="cache/$PROJECT/$OS_IN"
+  # A release or secrets run reads and writes its own prefix: a plain CI run (any commit) cannot plant what they restore.
+  if [ "$RELEASE" = yes ] || [ "$SECRETS" = yes ]; then CP="cache/$PROJECT/$OS_IN-trusted"; fi
   # ListBucket only makes a missing cache entry a 404 rather than a 403 (sccache needs that); it shows key names, never content.
   POL='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::'"$PB_S3_BUCKET/$CP"'/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::'"$PB_S3_BUCKET"'"}]}'
   if sts "pbc-$RUN_KEY" 14400 "$POL"; then
@@ -351,7 +353,7 @@ d=json.load(sys.stdin); print(find(d,"sshCommand") or find(d,"joinCommand") or "
   return 0
 }
 
-[ "$DEBUG_MIN" -gt 0 ] && [ "$CODE" != 2 ] && debug_session "$DEBUG_MIN"
+[ "$DEBUG_MIN" -gt 0 ] && [ "$CFG_FAIL" = 0 ] && debug_session "$DEBUG_MIN"
 mark debug
 cleanup_secrets
 if [ -n "$(ls -A "$PB_OUT" 2>/dev/null)" ]; then
