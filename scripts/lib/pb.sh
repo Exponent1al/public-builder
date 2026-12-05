@@ -10,14 +10,14 @@
 #                                         ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD); exports PB_ANDROID_KEYSTORE, PB_ANDROID_GRADLE_ARGS
 #   pb_android_sign  <file>               sign a built .apk (apksigner) or .aab/.jar (jarsigner) with that keystore and verify it
 #
-# Cache objects live at s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX}<name>-<key>.tar.<zst|gz>, written with the
+# Cache objects live at s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX}<name>/<key>.tar.<zst|gz>, written with the
 # cache-scoped credentials run.sh hands over (PB_CACHE=s3). Keys that change when the inputs change (a lockfile's
 # hash) make a stale cache a plain miss.
 #
-# Retention (pb_cache_save): after an upload, the copies of that name (objects <name>-* in the run's own prefix) are
+# Retention (pb_cache_save): after an upload, the copies of that name (objects <name>/* in the run's own prefix) are
 # pruned: all but the newest 2 are deleted, and the second-newest too when it is over 7 days old, so the newest copy
-# lives until the bucket's own lifecycle removes it (set that to 14 days). Names that start with another name plus a
-# dash (rust, rust-deps) share a pool: give a project's caches names that do not prefix one another. A key that cannot
+# lives until the bucket's own lifecycle removes it (set that to 14 days where it can be set; the live bucket expires
+# after 7). Each name has its own sub-prefix (<name>/), so caches named cargo and cargo-registry never share a pool. A key that cannot
 # delete is said once and the build goes on.
 
 _pb_say() { printf '== pb: %s\n' "$*"; }
@@ -37,7 +37,7 @@ pb_cache_restore() {
   local name="${1:-}" key="${2:-}" dir="${3:-}"
   [ -n "$dir" ] || { _pb_say "pb_cache_restore: usage: <name> <key> <dir>"; return 1; }
   _pb_cache_ready pb_cache_restore "$name" "$key" || return 1
-  local base="s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX:-}$name-$key" ext
+  local base="s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX:-}$name/$key" ext
   mkdir -p "$dir" || return 1
   for ext in zst gz; do
     [ "$ext" = zst ] && ! command -v zstd >/dev/null 2>&1 && continue
@@ -69,7 +69,7 @@ _pb_epoch() {
 _pb_cache_prune() {
   local name="$1" mine="$2" pre="${SCCACHE_S3_KEY_PREFIX:-}" list line k t n=0 now age second_key="" second_t="" err
   local keys=() del=()
-  list="$(aws s3api list-objects-v2 --bucket "$SCCACHE_BUCKET" --prefix "$pre$name-" \
+  list="$(aws s3api list-objects-v2 --bucket "$SCCACHE_BUCKET" --prefix "$pre$name/" \
             --query 'Contents[].[LastModified,Key]' --output text 2>/dev/null | tr -d '\r')" || list=""
   while IFS=$'\t' read -r t k; do
     case "$k" in *.tar.zst|*.tar.gz) keys+=("$t $k") ;; esac
@@ -113,7 +113,7 @@ pb_cache_save() {
     [ "$p" = "${PB_WORK:-}" ] || case "$d/" in "$r"/*) _pb_say "pb_cache_save: $dir is inside the secrets or a keychain folder; nothing saved"; return 0 ;; esac
     case "$r/" in "$d"/*) _pb_say "pb_cache_save: $dir holds a secrets or work folder; nothing saved"; return 0 ;; esac
   done
-  local base="s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX:-}$name-$key" ext=gz
+  local base="s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX:-}$name/$key" ext=gz
   command -v zstd >/dev/null 2>&1 && ext=zst
   if ( set -o pipefail
        if [ "$ext" = zst ]; then
@@ -122,7 +122,7 @@ pb_cache_save() {
          COPYFILE_DISABLE=1 tar -czf - -C "$dir" . | aws s3 cp --only-show-errors - "$base.tar.gz"
        fi ); then
     _pb_say "cache $name-$key: saved ($ext)"
-    _pb_cache_prune "$name" "${SCCACHE_S3_KEY_PREFIX:-}$name-$key.tar.$ext" || true
+    _pb_cache_prune "$name" "${SCCACHE_S3_KEY_PREFIX:-}$name/$key.tar.$ext" || true
   else
     _pb_say "cache $name-$key: not saved (upload failed); the build goes on"
   fi

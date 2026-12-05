@@ -29,7 +29,7 @@ Opt-in options (a run that asks for none behaves exactly as above):
   with the one `*.p12` of `PB_SECRETS`, whose password is `P12_PASSWORD` (a line of the bundle's `env` file) or `<name>.pw` beside it; every
   `*.mobileprovision` installed; exports `PB_KEYCHAIN` and `PB_KEYCHAIN_PASSWORD`).
   `pb_cache_save` then prunes that name's copies in the run's own prefix: all but the newest 2 are deleted, and the
-  second-newest too when over 7 days old (so give a project's cache names that do not prefix one another); a key that cannot delete
+  second-newest too when over 7 days old (each name has its own `<name>/` sub-prefix, so names never share a pool); a key that cannot delete
   says so once and the build goes on. On any OS's secrets run, `pb_android_signing` opens the bundle's one `*.jks` or `*.keystore`
   (env file lines `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), checks the alias, and exports
   `PB_ANDROID_KEYSTORE` and `PB_ANDROID_GRADLE_ARGS` (the `-Pandroid.injected.signing.*` Gradle arguments); `pb_android_sign <file>`
