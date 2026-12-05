@@ -136,7 +136,10 @@ aws_oidc() {  # GitHub OIDC -> short-lived role credentials (S3 store; no stored
   creds=$(env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY aws sts assume-role-with-web-identity \
     --region "$PB_S3_REGION" --role-arn "$PB_AWS_ROLE_ARN" --role-session-name "pb-$RUN_KEY" \
     --web-identity-token "$jwt" --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' \
-    --output text) || return 1
+    --output text 2>"$WORK/sts.err") || {
+      # Only the AWS error code (e.g. AccessDenied) is kept for the public line; no message text.
+      SHIP_ERR="assume:$(grep -o 'error occurred ([A-Za-z]*)' "$WORK/sts.err" | head -1 | tr -dc 'A-Za-z' | sed 's/^erroroccurred//')"
+      return 1; }
   read -r S3_AK S3_SK S3_ST <<<"$creds"
 }
 
