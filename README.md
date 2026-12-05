@@ -40,4 +40,7 @@ Opt-in options (a run that asks for none behaves exactly as above):
   uploaded at once (MicroCI's `ci_debug` opens it). The session ends when the minutes pass, when you type `exit`, or
   when you run `touch /tmp/pb-debug-end` in it; the run then seals and ships as usual, and the recipe decides PASS/FAIL.
 
-The owner side is MicroHydra's `microci` plugin (`ci_run`, `ci_smoke`, `ci_status`, `ci_log`).
+The owner side is MicroHydra's `microci` plugin (`ci_run`, `ci_smoke`, `ci_status`, `ci_log`, `ci_keys`). `ci_keys`
+onboards a project: its read-only deploy keys and `PB_<ALIAS>_SOURCES`, then both B2 keys when missing (with no
+repositories, only the B2 keys). `ci_run` and `ci_smoke` take the run id from the dispatch call itself
+(`return_run_details`).
