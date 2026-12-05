@@ -22,8 +22,9 @@ LOG="$WORK/build.log"
 exec >"$LOG" 2>&1
 set -uo pipefail
 
-say() { printf '%s\n' "$*" >&3; SAID=1; }   # the ONLY path to the public log
-trap 'rc=$?; [ -n "${SAID:-}" ] || printf "FAIL exit=%s log=NOT-stored ship=wrapper-aborted\n" "$rc" >&3' EXIT
+# The ONLY path to the public log; also an annotation (no content either), which outlives the scrubbed log.
+say() { printf '%s\n::notice title=result::%s\n' "$*" "$*" >&3; SAID=1; }
+trap 'rc=$?; [ -n "${SAID:-}" ] || say "FAIL exit=$rc log=NOT-stored ship=wrapper-aborted"' EXIT
 
 now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
 T0=$(now); TL=$T0
@@ -32,7 +33,8 @@ mark() { local t; t=$(now); echo "== t $1 $(perl -e "printf '%.2f', $t-$TL")"; T
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PUBKEY="$HERE/keys/log-recipient.pem"
 PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
-read -r PROJECT REF OS_IN < <("$PY" -c 'import json,sys;i=json.load(open(sys.argv[1]))["inputs"];print(i["project"],i["ref"],i["os"])' "$GITHUB_EVENT_PATH")
+py() { "$PY" "$@" | tr -d '\r'; }   # Windows' python ends lines with \r\n, which would ride into captured values
+read -r PROJECT REF OS_IN < <(py -c 'import json,sys;i=json.load(open(sys.argv[1]))["inputs"];print(i["project"],i["ref"],i["os"])' "$GITHUB_EVENT_PATH")
 RUN_KEY="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
 echo "== public-builder: project=$PROJECT ref=$REF os=$OS_IN run=$RUN_KEY"
 echo "== runner: $(uname -a)"
@@ -119,13 +121,13 @@ ship() {  # OIDC -> STS (an unsigned call, so curl: no aws CLI start) -> one rec
   local jwt xml
   jwt=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
-    | "$PY" -c 'import json,sys;print(json.load(sys.stdin)["value"])') || return 1
+    | py -c 'import json,sys;print(json.load(sys.stdin)["value"])') || return 1
   SHIP_ERR=assume
   xml=$(curl -s --data-urlencode "Action=AssumeRoleWithWebIdentity" --data-urlencode "Version=2011-06-15" \
     --data-urlencode "RoleArn=$PB_AWS_ROLE_ARN" --data-urlencode "RoleSessionName=pb-$RUN_KEY" \
     --data-urlencode "WebIdentityToken=$jwt" --data-urlencode "DurationSeconds=900" \
     "https://sts.$PB_S3_REGION.amazonaws.com/") || return 1
-  read -r AK SK ST < <(printf '%s' "$xml" | "$PY" -c '
+  read -r AK SK ST < <(printf '%s' "$xml" | py -c '
 import re,sys
 x=sys.stdin.read(); g=lambda t:(re.search("<%s>([^<]*)</%s>"%(t,t),x) or [None,""])[1]
 c=g("Code"); print("ERR",c or "unknown","-") if c or not g("AccessKeyId") else print(g("AccessKeyId"),g("SecretAccessKey"),g("SessionToken"))')
