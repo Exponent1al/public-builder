@@ -86,14 +86,52 @@ case "${RUNNER_OS:-$(uname -s)}" in
 esac
 export PB_OUT="$WORK/out" PB_WORK="$WORK/scratch"; mkdir -p "$PB_OUT" "$PB_WORK"
 RECIPE=".public-builder/$FAMILY.sh"
+
+# sts <session> <seconds> [session policy JSON]: OIDC -> AssumeRoleWithWebIdentity (unsigned, so curl, no aws CLI
+# start). Sets AK SK ST, or STS_ERR to the stage that failed.
+sts() {
+  local jwt xml; STS_ERR=oidc
+  jwt=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+    "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+    | py -c 'import json,sys;print(json.load(sys.stdin)["value"])') || return 1
+  STS_ERR=assume
+  xml=$(curl -s --data-urlencode "Action=AssumeRoleWithWebIdentity" --data-urlencode "Version=2011-06-15" \
+    --data-urlencode "RoleArn=$PB_AWS_ROLE_ARN" --data-urlencode "RoleSessionName=$1" \
+    --data-urlencode "WebIdentityToken=$jwt" --data-urlencode "DurationSeconds=$2" \
+    ${3:+--data-urlencode "Policy=$3"} "https://sts.$PB_S3_REGION.amazonaws.com/") || return 1
+  read -r AK SK ST < <(printf '%s' "$xml" | py -c '
+import re,sys
+x=sys.stdin.read(); g=lambda t:(re.search("<%s>([^<]*)</%s>"%(t,t),x) or [None,""])[1]
+c=g("Code"); print("ERR",c or "unknown","-") if c or not g("AccessKeyId") else print(g("AccessKeyId"),g("SecretAccessKey"),g("SessionToken"))')
+  [ "$AK" != ERR ] || { STS_ERR="assume:$SK"; return 1; }
+}
+
+# Compile cache for the recipe: credentials that can read and write cache/<PROJECT>/<runner>/ and nothing else
+# (a session policy narrows the role), handed over as sccache's S3 settings. Optional: a recipe that sets
+# RUSTC_WRAPPER=sccache uses it; without it nothing changes. A failure here only means a cold build.
+CACHE_ENV=()
+if [ "$CODE" = 0 ] && [ -n "${PB_AWS_ROLE_ARN:-}" ]; then
+  CP="cache/$PROJECT/$OS_IN"
+  POL='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::'"$PB_S3_BUCKET/$CP"'/*"}]}'
+  if sts "pbc-$RUN_KEY" 14400 "$POL"; then
+    CACHE_ENV=(AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$ST" AWS_REGION="$PB_S3_REGION"
+      SCCACHE_BUCKET="$PB_S3_BUCKET" SCCACHE_REGION="$PB_S3_REGION" SCCACHE_S3_KEY_PREFIX="$CP/" PB_CACHE=s3)
+    echo "== cache s3 $CP"
+  else
+    echo "== cache unavailable ($STS_ERR)"
+  fi
+fi
+mark cache-creds
+
 if [ "$CODE" = 0 ]; then
   if [ ! -f "$SRC/$RECIPE" ]; then
     fail "no $RECIPE in the source" 4
   else
     echo "== recipe $RECIPE"
-    # The recipe never sees the deploy keys' secret, the store's names or the OIDC request token.
+    # The recipe never sees the deploy keys' secret, the store's names or the OIDC request token; it gets only the
+    # cache-scoped credentials above.
     ( cd "$SRC" && env -u PB_SOURCES -u PB_AWS_ROLE_ARN -u PB_S3_BUCKET -u PB_S3_REGION \
-        -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+        -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN ${CACHE_ENV[@]+"${CACHE_ENV[@]}"} \
         perl -e 'alarm shift; exec @ARGV' 7800 bash "$RECIPE" ) </dev/null
     CODE=$?
     echo "== recipe exit $CODE"
@@ -116,22 +154,8 @@ seal() {  # seal <plain file> <out .pbenc>
   rm -rf "$d"
 }
 
-ship() {  # OIDC -> STS (an unsigned call, so curl: no aws CLI start) -> one recursive upload
-  SHIP_ERR=oidc
-  local jwt xml
-  jwt=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-    "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
-    | py -c 'import json,sys;print(json.load(sys.stdin)["value"])') || return 1
-  SHIP_ERR=assume
-  xml=$(curl -s --data-urlencode "Action=AssumeRoleWithWebIdentity" --data-urlencode "Version=2011-06-15" \
-    --data-urlencode "RoleArn=$PB_AWS_ROLE_ARN" --data-urlencode "RoleSessionName=pb-$RUN_KEY" \
-    --data-urlencode "WebIdentityToken=$jwt" --data-urlencode "DurationSeconds=900" \
-    "https://sts.$PB_S3_REGION.amazonaws.com/") || return 1
-  read -r AK SK ST < <(printf '%s' "$xml" | py -c '
-import re,sys
-x=sys.stdin.read(); g=lambda t:(re.search("<%s>([^<]*)</%s>"%(t,t),x) or [None,""])[1]
-c=g("Code"); print("ERR",c or "unknown","-") if c or not g("AccessKeyId") else print(g("AccessKeyId"),g("SecretAccessKey"),g("SessionToken"))')
-  [ "$AK" != ERR ] || { SHIP_ERR="assume:$SK"; return 1; }
+ship() {  # one recursive upload of the sealed files
+  sts "pb-$RUN_KEY" 900 || { SHIP_ERR=$STS_ERR; return 1; }
   SHIP_ERR=put
   AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$ST" \
     aws s3 cp --recursive --only-show-errors --region "$PB_S3_REGION" "$WORK/ship" "s3://$PB_S3_BUCKET/$PREFIX/"
