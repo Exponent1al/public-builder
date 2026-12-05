@@ -9,7 +9,7 @@
 # list). No pull_request, no pull_request_target: a fork can never run anything here.
 # No Actions artifacts or caches; the only cache is the private S3 compile cache run.sh scopes per project.
 name: build
-run-name: build ${{ inputs.project }} ${{ inputs.os }}${{ inputs.release && ' release' || '' }}
+run-name: build ${{ inputs.project }} ${{ inputs.os }}${{ inputs.release && ' release' || '' }}${{ inputs.mode && format(' {0}', inputs.mode) || '' }}
 
 on:
   workflow_dispatch:
@@ -32,6 +32,11 @@ on:
         required: false
         type: boolean
         default: false
+      mode:
+        description: "Recipe mode (a-z, 0-9, -; empty for the default build): the recipe gets PB_MODE=<mode>"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -39,7 +44,7 @@ permissions:
 
 # A release build has its own group: a CI dispatch queued behind it must not cancel it while it waits.
 concurrency:
-  group: build-${{ inputs.project }}-${{ inputs.os }}${{ inputs.release && '-release' || '' }}
+  group: build-${{ inputs.project }}-${{ inputs.os }}${{ inputs.release && '-release' || '' }}${{ inputs.mode && format('-{0}', inputs.mode) || '' }}
   cancel-in-progress: false
 
 jobs:

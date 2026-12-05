@@ -2,14 +2,16 @@
 # One build of a private commit. Every byte of output goes to a file that is sealed to the owner's key and stored in
 # private S3; the public log gets one line: PASS|FAIL exit=N log=stored|NOT-stored [ship=<stage>] t=<seconds>.
 #
-# Inputs:  $GITHUB_EVENT_PATH (project, ref, os, release); PB_SOURCES; PB_AWS_ROLE_ARN, PB_S3_BUCKET, PB_S3_REGION.
+# Inputs:  $GITHUB_EVENT_PATH (project, ref, os, release, mode); PB_SOURCES; PB_AWS_ROLE_ARN, PB_S3_BUCKET, PB_S3_REGION.
 # Sources: PB_SOURCES holds one line per private repo the build needs, the FIRST being the one to build:
 #            <owner>/<repo> <base64 of a read-only deploy key (OpenSSH private key)>
 #          Each repo gets its own ssh alias and git insteadOf, so https://github.com/<o>/<r> URLs (Cargo, npm,
 #          submodules) resolve through its deploy key.
 # Recipe:  the private repo's .public-builder/<macos|linux|windows>.sh, run from the checkout root with $PB_OUT
 #          (shippable outputs) and $PB_WORK (scratch), and PB_RELEASE=1 when the dispatch asked for a release build
-#          (the recipe then builds what ships, at its shipping profile). Its exit code is the result.
+#          (the recipe then builds what ships, at its shipping profile), and PB_MODE=<mode> when the dispatch named
+#          a mode (a project's own extra job, such as a long test; empty for the default build). Its exit code is the
+#          result.
 # Store:   GitHub OIDC -> a role that can only s3:PutObject into the bucket; no stored key.
 # Seal:    pbenc1 = tar of format.txt, key.bin (RSA-OAEP of "<aes hex> <iv hex> <mac hex>"), data.ct (AES-256-CBC),
 #          mac.txt (HMAC-SHA256 hex). Opened by MicroHydra's microci (ci_log).
@@ -36,15 +38,18 @@ PUBKEY="$HERE/keys/log-recipient.pem"
 PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
 py() { "$PY" "$@" | tr -d '\r'; }   # Windows' python ends lines with \r\n, which would ride into captured values
 # release arrives as true/false (a boolean input; a string from an older dispatcher) or not at all (before it existed).
-read -r PROJECT REF OS_IN RELEASE < <(py -c 'import json,sys;i=json.load(open(sys.argv[1]))["inputs"];print(i["project"],i["ref"],i["os"],"yes" if str(i.get("release","")).lower()=="true" else "no")' "$GITHUB_EVENT_PATH")
+# mode arrives as a string, empty or absent for the default build (printed as "-" so read keeps the fields apart).
+read -r PROJECT REF OS_IN RELEASE MODE < <(py -c 'import json,sys;i=json.load(open(sys.argv[1]))["inputs"];print(i["project"],i["ref"],i["os"],"yes" if str(i.get("release","")).lower()=="true" else "no",str(i.get("mode") or "").strip() or "-")' "$GITHUB_EVENT_PATH")
+[ "$MODE" = - ] && MODE=""
 RUN_KEY="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
-echo "== public-builder: project=$PROJECT ref=$REF os=$OS_IN release=$RELEASE run=$RUN_KEY"
+echo "== public-builder: project=$PROJECT ref=$REF os=$OS_IN release=$RELEASE mode=${MODE:--} run=$RUN_KEY"
 echo "== runner: $(uname -a)"
 
 CODE=0
 fail() { echo "!! $1"; CODE=${2:-1}; }
 [[ "$PROJECT" =~ ^[A-Z0-9_]{1,32}$ ]] || fail "bad project alias" 2
 [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || fail "ref must be a full 40-char sha" 2
+[[ "$MODE" =~ ^[a-z0-9-]{0,32}$ ]] || fail "bad mode" 2
 [ -n "${PB_SOURCES:-}" ] || fail "secret PB_${PROJECT}_SOURCES is empty or missing" 2
 mark setup
 
@@ -89,6 +94,7 @@ esac
 export PB_OUT="$WORK/out" PB_WORK="$WORK/scratch"; mkdir -p "$PB_OUT" "$PB_WORK"
 RECIPE=".public-builder/$FAMILY.sh"
 RELEASE_ENV=(); [ "$RELEASE" = yes ] && RELEASE_ENV=(PB_RELEASE=1)
+[ -n "$MODE" ] && RELEASE_ENV+=(PB_MODE="$MODE")
 
 # sts <session> <seconds> [session policy JSON]: OIDC -> AssumeRoleWithWebIdentity (unsigned, so curl, no aws CLI
 # start). Sets AK SK ST, or STS_ERR to the stage that failed.
@@ -131,11 +137,11 @@ if [ "$CODE" = 0 ]; then
   if [ ! -f "$SRC/$RECIPE" ]; then
     fail "no $RECIPE in the source" 4
   else
-    echo "== recipe $RECIPE${RELEASE_ENV[@]+ (release build: PB_RELEASE=1)}"
+    echo "== recipe $RECIPE${RELEASE_ENV[@]+ (${RELEASE_ENV[*]})}"
     # The recipe never sees the deploy keys' secret, the store's names or the OIDC request token; it gets only the
     # cache-scoped credentials above.
     ( cd "$SRC" && env -u PB_SOURCES -u PB_AWS_ROLE_ARN -u PB_S3_BUCKET -u PB_S3_REGION \
-        -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PB_RELEASE \
+        -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PB_RELEASE -u PB_MODE \
         ${CACHE_ENV[@]+"${CACHE_ENV[@]}"} ${RELEASE_ENV[@]+"${RELEASE_ENV[@]}"} \
         perl -e 'alarm shift; exec @ARGV' 7800 bash "$RECIPE" ) </dev/null
     CODE=$?
