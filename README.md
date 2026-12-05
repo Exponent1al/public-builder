@@ -7,7 +7,7 @@ log. Runs are dispatched by allowed owners only (`vars.PB_ALLOWED_ACTORS`); ther
 caches. The log store is reached through GitHub OIDC with a role that can only write; there is no stored key for it.
 The compile cache is on Backblaze B2 (S3-compatible; downloads cost about a ninth of S3's): each project has two B2
 keys in this repo's secrets (`PB_<ALIAS>_B2` for `cache/<ALIAS>/`, `PB_<ALIAS>_B2T` for `trusted/<ALIAS>/`), each
-limited to its own prefix; a release or secrets run gets only the trusted one. Entries expire 7 days after they are
+limited to its own prefix; a release or secrets run gets only the trusted one. Entries expire 14 days after they are
 written. A project with no B2 key uses the S3 cache. `mode=speedtest` times S3 against B2 from a runner.
 A dispatch with `release` on hands the project's recipe `PB_RELEASE=1`: it builds what ships, at its shipping profile,
 instead of its faster CI build. A dispatch with a `mode` (a-z, 0-9, `-`) hands the recipe `PB_MODE=<mode>`: a

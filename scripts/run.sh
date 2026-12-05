@@ -193,7 +193,7 @@ c=g("Code"); print("ERR",c or "unknown","-") if c or not g("AccessKeyId") else p
 # the speedtest mode below). Each project has two B2 keys, each limited to its own prefix: PB_<ALIAS>_B2 for
 # cache/<PROJECT>/ and PB_<ALIAS>_B2T for trusted/<PROJECT>/. build.yml hands a release or secrets run only the
 # trusted key (PB_B2_TRUSTED) and any other run only the plain one (PB_B2_CACHE), so a plain CI run (any commit) cannot plant what they restore.
-# The bucket deletes every entry 7 days after it is written. A project without a B2 key falls back to S3.
+# The bucket deletes every entry 14 days after it is written (pb_cache_save keeps the newest 2 copies of a cache). A project without a B2 key falls back to S3.
 CACHE_ENV=()
 B2E=https://s3.us-east-005.backblazeb2.com
 B2K="${PB_B2_CACHE:-}" CP="cache/$PROJECT/$OS_IN"
