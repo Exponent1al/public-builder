@@ -28,6 +28,12 @@ Opt-in options (a run that asks for none behaves exactly as above):
   save of the secrets or keychain folders, or one that holds them or the work folder, is refused) and, on a macOS secrets run, `pb_apple_signing` (a keychain
   with the one `*.p12` of `PB_SECRETS`, whose password is `P12_PASSWORD` (a line of the bundle's `env` file) or `<name>.pw` beside it; every
   `*.mobileprovision` installed; exports `PB_KEYCHAIN` and `PB_KEYCHAIN_PASSWORD`).
+  `pb_cache_save` then prunes that name's copies in the run's own prefix: all but the newest 2 are deleted, and the
+  second-newest too when over 7 days old (so give a project's cache names that do not prefix one another); a key that cannot delete
+  says so once and the build goes on. On any OS's secrets run, `pb_android_signing` opens the bundle's one `*.jks` or `*.keystore`
+  (env file lines `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), checks the alias, and exports
+  `PB_ANDROID_KEYSTORE` and `PB_ANDROID_GRADLE_ARGS` (the `-Pandroid.injected.signing.*` Gradle arguments); `pb_android_sign <file>`
+  signs and verifies an `.apk` (apksigner) or `.aab`/`.jar` (jarsigner).
 * `debug_minutes` above 0 (at most 120): after the recipe, pass or fail, an SSH session into the runner (upterm, pinned by
   SHA-256; macOS and Linux, not Windows, where the answer is a plain "no session") that only the keys in
   `keys/debug-authorized_keys` can join (the owner's key, and a debug-only key whose private half is in Connections Studio as the ssh instance `public-builder-debug`, so an AI on either PC can join through Connections' ssh tool). The connection command is sealed to `<PROJECT>/<run>-<attempt>/debug.pbenc` and
