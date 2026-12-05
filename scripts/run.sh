@@ -112,7 +112,8 @@ c=g("Code"); print("ERR",c or "unknown","-") if c or not g("AccessKeyId") else p
 CACHE_ENV=()
 if [ "$CODE" = 0 ] && [ -n "${PB_AWS_ROLE_ARN:-}" ]; then
   CP="cache/$PROJECT/$OS_IN"
-  POL='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::'"$PB_S3_BUCKET/$CP"'/*"}]}'
+  # ListBucket only makes a missing cache entry a 404 rather than a 403 (sccache needs that); it shows key names, never content.
+  POL='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::'"$PB_S3_BUCKET/$CP"'/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::'"$PB_S3_BUCKET"'"}]}'
   if sts "pbc-$RUN_KEY" 14400 "$POL"; then
     CACHE_ENV=(AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$ST" AWS_REGION="$PB_S3_REGION"
       SCCACHE_BUCKET="$PB_S3_BUCKET" SCCACHE_REGION="$PB_S3_REGION" SCCACHE_S3_KEY_PREFIX="$CP/" PB_CACHE=s3)
