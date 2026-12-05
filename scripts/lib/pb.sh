@@ -50,13 +50,13 @@ pb_cache_save() {
   [ -n "$dir" ] || { _pb_say "pb_cache_save: usage: <name> <key> <dir>"; return 0; }
   _pb_cache_ready pb_cache_save "$name" "$key" || return 0
   [ -d "$dir" ] || { _pb_say "pb_cache_save: $dir is not a folder; nothing saved"; return 0; }
-  # The cache is plaintext in S3: never a folder that is, holds or sits inside the secrets or the work folder.
+  # The cache is plaintext in S3: never the secrets, the keychain or profile folders, or a folder holding them or the work folder (a subfolder of the work folder is fine).
   local d p r
   d="$(cd "$dir" && pwd -P)" || return 0
   for p in "${PB_SECRETS:-}" "${PB_WORK:-}" "$HOME/Library/Keychains" "$HOME/Library/MobileDevice"; do
     [ -n "$p" ] && [ -e "$p" ] || continue
     r="$(cd "$p" 2>/dev/null && pwd -P)" || continue
-    case "$d/" in "$r"/*) _pb_say "pb_cache_save: $dir is inside a secrets or work folder; nothing saved"; return 0 ;; esac
+    [ "$p" = "${PB_WORK:-}" ] || case "$d/" in "$r"/*) _pb_say "pb_cache_save: $dir is inside the secrets or a keychain folder; nothing saved"; return 0 ;; esac
     case "$r/" in "$d"/*) _pb_say "pb_cache_save: $dir holds a secrets or work folder; nothing saved"; return 0 ;; esac
   done
   local base="s3://$SCCACHE_BUCKET/${SCCACHE_S3_KEY_PREFIX:-}$name-$key" ext=gz
