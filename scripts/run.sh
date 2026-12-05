@@ -199,7 +199,11 @@ B2E=https://s3.us-east-005.backblazeb2.com
 B2K="${PB_B2_CACHE:-}" CP="cache/$PROJECT/$OS_IN"
 if [ "$RELEASE" = yes ] || [ "$SECRETS" = yes ]; then B2K="${PB_B2_TRUSTED:-}" CP="trusted/$PROJECT/$OS_IN"; fi
 if [ "$CODE" = 0 ] && [ "$MODE" != speedtest ] && [[ "$B2K" == ?*:?* ]] && [ -n "${PB_B2_BUCKET:-}" ]; then
-  CACHE_ENV=(AWS_ACCESS_KEY_ID="${B2K%%:*}" AWS_SECRET_ACCESS_KEY="${B2K#*:}" AWS_REGION=us-east-005
+  # The aws CLI (a recipe's own tarballs) on B2: the classic transfer client, which retries; the CRT one gave up on a
+  # slow first byte after a full upload (AWS_ERROR_HTTP_RESPONSE_FIRST_BYTE_TIMEOUT) and stored nothing.
+  printf '%s\n' '[default]' 'retry_mode = standard' 'max_attempts = 8' 's3 =' '  preferred_transfer_client = classic' \
+    >"$WORK/aws-b2.cfg"
+  CACHE_ENV=(AWS_ACCESS_KEY_ID="${B2K%%:*}" AWS_SECRET_ACCESS_KEY="${B2K#*:}" AWS_REGION=us-east-005 AWS_CONFIG_FILE="$WORK/aws-b2.cfg"
     AWS_ENDPOINT_URL="$B2E" AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
     SCCACHE_BUCKET="$PB_B2_BUCKET" SCCACHE_REGION=us-east-005 SCCACHE_ENDPOINT="$B2E" SCCACHE_S3_KEY_PREFIX="$CP/"
     PB_CACHE=s3)
