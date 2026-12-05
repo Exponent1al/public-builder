@@ -169,7 +169,8 @@ ship() {  # one recursive upload of the sealed files
 PREFIX="$PROJECT/$RUN_KEY"
 [[ "$PROJECT" =~ ^[A-Z0-9_]{1,32}$ ]] || PREFIX="_invalid/$RUN_KEY"
 if [ -n "$(ls -A "$PB_OUT" 2>/dev/null)" ]; then
-  tar czf "$WORK/outputs.tgz" -C "$PB_OUT" . && seal "$WORK/outputs.tgz" "$WORK/ship/outputs.pbenc" || echo "!! outputs not sealed"
+  # COPYFILE_DISABLE: macOS tar would add an AppleDouble ._<name> beside every file that has extended attributes.
+  COPYFILE_DISABLE=1 tar czf "$WORK/outputs.tgz" -C "$PB_OUT" . && seal "$WORK/outputs.tgz" "$WORK/ship/outputs.pbenc" || echo "!! outputs not sealed"
 fi
 mark seal-outputs
 echo "== t total $(perl -e "printf '%.2f', $(now)-$T0")"
