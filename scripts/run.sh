@@ -151,7 +151,7 @@ RELEASE_ENV=(); [ "$RELEASE" = yes ] && RELEASE_ENV=(PB_RELEASE=1)
 LIB_ENV=(PB_LIB="$HERE/scripts/lib")
 [ -n "$PB_SECRETS_DIR" ] && LIB_ENV+=(PB_SECRETS="$PB_SECRETS_DIR")
 SCRUB=(-u PB_SOURCES -u PB_SECRETS_BUNDLE -u PB_AWS_ROLE_ARN -u PB_S3_BUCKET -u PB_S3_REGION
-       -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PB_RELEASE -u PB_MODE -u PB_SECRETS -u PB_LIB -u PB_B2_KEY_ID -u PB_B2_APP_KEY -u PB_B2_BUCKET)
+       -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u PB_RELEASE -u PB_MODE -u PB_SECRETS -u PB_LIB -u PB_B2_KEY_ID -u PB_B2_APP_KEY -u PB_B2_BUCKET -u PB_B2_CACHE -u PB_B2_TRUSTED)
 
 # Undo what a secrets run put on the runner: the unpacked folder, the keychain and the profiles pb_apple_signing made.
 cleanup_secrets() {
@@ -187,11 +187,24 @@ c=g("Code"); print("ERR",c or "unknown","-") if c or not g("AccessKeyId") else p
   [ "$AK" != ERR ] || { STS_ERR="assume:$SK"; return 1; }
 }
 
-# Compile cache for the recipe: credentials that can read and write cache/<PROJECT>/<runner>/ and nothing else
-# (a session policy narrows the role), handed over as sccache's S3 settings. Optional: a recipe that sets
-# RUSTC_WRAPPER=sccache uses it; without it nothing changes. A failure here only means a cold build.
+# Compile cache for the recipe, handed over as sccache's S3 settings (and the aws CLI's, for a recipe's own tarballs).
+# Optional: a recipe that sets RUSTC_WRAPPER=sccache uses it; without it nothing changes. A failure only means a
+# cold build. It lives on Backblaze B2 (S3-compatible; downloads ~$0.01/GB against S3's $0.09, about the same speed:
+# the speedtest mode below). Each project has two B2 keys, each limited to its own prefix: PB_<ALIAS>_B2 for
+# cache/<PROJECT>/ and PB_<ALIAS>_B2T for trusted/<PROJECT>/. build.yml hands a release or secrets run only the
+# trusted key (PB_B2_TRUSTED) and any other run only the plain one (PB_B2_CACHE), so a plain CI run (any commit) cannot plant what they restore.
+# The bucket deletes every entry 7 days after it is written. A project without a B2 key falls back to S3.
 CACHE_ENV=()
-if [ "$CODE" = 0 ] && [ -n "${PB_AWS_ROLE_ARN:-}" ]; then
+B2E=https://s3.us-east-005.backblazeb2.com
+B2K="${PB_B2_CACHE:-}" CP="cache/$PROJECT/$OS_IN"
+if [ "$RELEASE" = yes ] || [ "$SECRETS" = yes ]; then B2K="${PB_B2_TRUSTED:-}" CP="trusted/$PROJECT/$OS_IN"; fi
+if [ "$CODE" = 0 ] && [ "$MODE" != speedtest ] && [[ "$B2K" == ?*:?* ]] && [ -n "${PB_B2_BUCKET:-}" ]; then
+  CACHE_ENV=(AWS_ACCESS_KEY_ID="${B2K%%:*}" AWS_SECRET_ACCESS_KEY="${B2K#*:}" AWS_REGION=us-east-005
+    AWS_ENDPOINT_URL="$B2E" AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+    SCCACHE_BUCKET="$PB_B2_BUCKET" SCCACHE_REGION=us-east-005 SCCACHE_ENDPOINT="$B2E" SCCACHE_S3_KEY_PREFIX="$CP/"
+    PB_CACHE=s3)
+  echo "== cache b2 $CP"
+elif [ "$CODE" = 0 ] && [ -n "${PB_AWS_ROLE_ARN:-}" ]; then
   CP="cache/$PROJECT/$OS_IN"
   # A release or secrets run reads and writes its own prefix: a plain CI run (any commit) cannot plant what they restore.
   if [ "$RELEASE" = yes ] || [ "$SECRETS" = yes ]; then CP="cache/$PROJECT/$OS_IN-trusted"; fi

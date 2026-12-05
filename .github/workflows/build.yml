@@ -81,8 +81,13 @@ jobs:
           PB_AWS_ROLE_ARN: ${{ secrets.PB_AWS_ROLE_ARN }}
           PB_S3_BUCKET: ${{ secrets.PB_S3_BUCKET }}
           PB_S3_REGION: ${{ secrets.PB_S3_REGION }}
-          # Read only by run.sh's speedtest mode (S3 vs a Backblaze B2 test bucket); never handed to a recipe.
+          # The compile cache's Backblaze B2 key, one per project and limited to its prefix (run.sh hands the recipe the
+          # key's values as S3 settings, never these names). A release or secrets run gets only the trusted key, any
+          # other run only the plain one.
+          PB_B2_CACHE: ${{ !(inputs.release || inputs.secrets) && secrets[format('PB_{0}_B2', inputs.project)] || '' }}
+          PB_B2_TRUSTED: ${{ (inputs.release || inputs.secrets) && secrets[format('PB_{0}_B2T', inputs.project)] || '' }}
+          PB_B2_BUCKET: ${{ secrets.PB_B2_BUCKET }}
+          # A key for the whole cache bucket, read only by run.sh's speedtest mode.
           PB_B2_KEY_ID: ${{ secrets.PB_B2_KEY_ID }}
           PB_B2_APP_KEY: ${{ secrets.PB_B2_APP_KEY }}
-          PB_B2_BUCKET: ${{ secrets.PB_B2_BUCKET }}
         run: bash scripts/run.sh
